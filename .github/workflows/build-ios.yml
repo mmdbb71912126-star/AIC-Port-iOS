@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-ios:
     name: Build Unsigned iOS IPA (Release)
-    runs-on: macos-latest
+    runs-on: macos-26-Intel
     timeout-minutes: 60
 
     steps:
@@ -33,6 +33,9 @@ jobs:
 
       - name: Make scripts executable
         run: chmod +x scripts/*.sh
+
+      - name: Apply engine class registrations fix
+        run: python3 scripts/fix_register_mono_modules.py
 
       - name: Execute iOS Port Build Pipeline
         run: bash scripts/build-ios.sh
