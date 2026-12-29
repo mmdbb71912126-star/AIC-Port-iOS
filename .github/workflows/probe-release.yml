@@ -1,0 +1,31 @@
+name: Probe Release Permission
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Try creating a probe release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          TAG="probe-token-20261229"
+          echo "token length: ${#GH_TOKEN}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release already exists"
+            gh release delete "$TAG" --repo "${{ github.repository }}" --yes || true
+          fi
+          gh release create "$TAG" --repo "${{ github.repository }}" --target "$GITHUB_SHA" --title "probe token" --notes "probe"
+          rc=$?
+          echo "create rc=$rc"
+          exit $rc
