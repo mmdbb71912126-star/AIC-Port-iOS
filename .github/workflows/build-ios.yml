@@ -81,6 +81,9 @@ jobs:
           echo "[*] Cleaning temporary source files..."
           rm -rf "${SRC_ROOT}"
 
+      - name: Overlay iOS engine managed assemblies (UnityEngine*.dll)
+        run: bash scripts/overlay_ios_engine.sh
+
       - name: Execute iOS Port Build Pipeline
         run: |
           perl -pi -e 's/0\.30i/0.30k/g' scripts/build-ios.sh
