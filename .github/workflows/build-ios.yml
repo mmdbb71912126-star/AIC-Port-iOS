@@ -13,7 +13,7 @@ jobs:
   build-ios:
     name: Build Unsigned iOS IPA (Release)
     runs-on: macos-26-Intel
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -23,6 +23,11 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Cache Unity iOS Playback Engine
         uses: actions/cache@v4
@@ -37,12 +42,53 @@ jobs:
       - name: Apply engine class registrations fix
         run: python3 scripts/fix_register_mono_modules.py
 
+      - name: Prepare iOS game data from Alice in Cradle v0.30k (Mac)
+        run: |
+          set -euo pipefail
+          ZIP_URL="https://github.com/xu3607317-netizen/doubaodownload/releases/download/qwer/UInZpRYQ_AliceInCradle.Mac.ver030k.zip"
+          SRC_ROOT="${RUNNER_TEMP}/aic_mac_src"
+          rm -rf "${SRC_ROOT}" && mkdir -p "${SRC_ROOT}"
+          echo "[*] Downloading v0.30k Mac package..."
+          curl -fSL --retry 5 -o "${SRC_ROOT}/aic_mac.zip" "${ZIP_URL}"
+          unzip -q "${SRC_ROOT}/aic_mac.zip" -d "${SRC_ROOT}/unzipped"
+          rm -f "${SRC_ROOT}/aic_mac.zip"
+          DATA_DIR="$(find "${SRC_ROOT}/unzipped" -type d -path '*.app/Contents/Resources/Data' | head -n 1)"
+          if [ -z "${DATA_DIR}" ]; then echo "::error::Data directory not found in package"; exit 1; fi
+          echo "[*] Game Data dir: ${DATA_DIR}"
+
+          echo "[*] Installing UnityPy..."
+          python3 -m venv "${RUNNER_TEMP}/aic_venv"
+          "${RUNNER_TEMP}/aic_venv/bin/python" -m pip install --quiet --upgrade pip
+          "${RUNNER_TEMP}/aic_venv/bin/python" -m pip install --quiet "UnityPy==1.25.4"
+
+          echo "[*] Converting assets (texture format + target platform)..."
+          rm -rf "${GITHUB_WORKSPACE}/ConvertedData_new"
+          "${RUNNER_TEMP}/aic_venv/bin/python" tools/convert_assets.py "${DATA_DIR}" "${GITHUB_WORKSPACE}/ConvertedData_new"
+          rm -rf "${GITHUB_WORKSPACE}/ConvertedData"
+          mv "${GITHUB_WORKSPACE}/ConvertedData_new" "${GITHUB_WORKSPACE}/ConvertedData"
+
+          echo "[*] Patching managed assemblies..."
+          dotnet build tools/AssemblyPatcher/AssemblyPatcher.csproj -c Release
+          rm -rf "${GITHUB_WORKSPACE}/PatchedManaged_new"
+          dotnet tools/AssemblyPatcher/bin/Release/net8.0/AssemblyPatcher.dll "${DATA_DIR}/Managed" "${GITHUB_WORKSPACE}/PatchedManaged_new"
+          rm -rf "${GITHUB_WORKSPACE}/PatchedManaged"
+          mv "${GITHUB_WORKSPACE}/PatchedManaged_new" "${GITHUB_WORKSPACE}/PatchedManaged"
+
+          echo "[*] Building AIC.iOS touch overlay assembly..."
+          dotnet build src/AIC.iOS.csproj -c Release
+          ls -la "${GITHUB_WORKSPACE}/PatchedManaged/AIC.iOS.dll"
+
+          echo "[*] Cleaning temporary source files..."
+          rm -rf "${SRC_ROOT}"
+
       - name: Execute iOS Port Build Pipeline
-        run: bash scripts/build-ios.sh
+        run: |
+          perl -pi -e 's/0\.30i/0.30k/g' scripts/build-ios.sh
+          bash scripts/build-ios.sh
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AliceInCradle_v0.30i_iOS
+          name: AliceInCradle_v0.30k_iOS
           path: artifacts/*.ipa
           if-no-files-found: error
