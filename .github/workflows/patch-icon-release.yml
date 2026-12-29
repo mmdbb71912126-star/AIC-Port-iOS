@@ -47,12 +47,20 @@ jobs:
         run: |
           set -euo pipefail
           TAG="ipa-v0.30k-20261229"
-          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$TAG" "$IPA_PATH" \
-              --repo "${{ github.repository }}" \
+          REPO="${{ github.repository }}"
+          echo "[*] IPA to upload:"
+          ls -lh "$IPA_PATH"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" \
               --target "${{ github.event.workflow_run.head_sha }}" \
               --title "AliceInCradle v0.30k iOS IPA (unsigned, custom icon)" \
               --notes "Built from run ${{ github.event.workflow_run.id }} (commit ${{ github.event.workflow_run.head_sha }}); app icon patched by scripts/patch-app-icon.py. Unsigned - sign it yourself (e.g. Sideloadly)."
-          else
-            gh release upload "$TAG" "$IPA_PATH" --clobber --repo "${{ github.repository }}"
           fi
+          ok=0
+          for i in 1 2 3 4; do
+            if gh release upload "$TAG" "$IPA_PATH" --clobber --repo "$REPO"; then ok=1; break; fi
+            echo "release upload attempt $i failed, retrying in 20s..."
+            sleep 20
+          done
+          if [ "$ok" != "1" ]; then echo "::error::release upload failed"; exit 1; fi
+          gh release view "$TAG" --repo "$REPO"
