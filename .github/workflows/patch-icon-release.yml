@@ -52,7 +52,6 @@ jobs:
           ls -lh "$IPA_PATH"
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$REPO" \
-              --target "${{ github.event.workflow_run.head_sha }}" \
               --title "AliceInCradle v0.30k iOS IPA (unsigned, custom icon)" \
               --notes "Built from run ${{ github.event.workflow_run.id }} (commit ${{ github.event.workflow_run.head_sha }}); app icon patched by scripts/patch-app-icon.py. Unsigned - sign it yourself (e.g. Sideloadly)."
           fi
