@@ -38,10 +38,22 @@ jobs:
           echo "IPA_PATH=$(realpath "$IPA")" >> "$GITHUB_ENV"
           ls -lh "$IPA"
 
+      - name: Verify artifact contains iOS engine assemblies
+        run: |
+          set -euo pipefail
+          if unzip -p "$IPA_PATH" "Payload/Alice in Cradle.app/Data/Managed/Metadata/global-metadata.dat" | grep -aq "InvokeOnMuteStateChanged"; then
+            echo "[+] Artifact contains the iOS AudioModule (InvokeOnMuteStateChanged present)."
+          else
+            echo "::warning::Artifact was built before the iOS engine assembly overlay fix (macOS UnityEngine.*.dll); skipping publish so it does not overwrite the fixed IPA."
+            echo "SKIP_PUBLISH=1" >> "$GITHUB_ENV"
+          fi
+
       - name: Patch custom app icon into IPA
+        if: ${{ env.SKIP_PUBLISH != '1' }}
         run: python3 scripts/patch-app-icon.py "$IPA_PATH"
 
       - name: Publish IPA to GitHub Release
+        if: ${{ env.SKIP_PUBLISH != '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -53,7 +65,7 @@ jobs:
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$REPO" \
               --title "AliceInCradle v0.30k iOS IPA (unsigned, custom icon)" \
-              --notes "Built from run ${{ github.event.workflow_run.id }} (commit ${{ github.event.workflow_run.head_sha }}); app icon patched by scripts/patch-app-icon.py. Unsigned - sign it yourself (e.g. Sideloadly)."
+              --notes "Built from run ${{ github.event.workflow_run.id }} (commit ${{ github.event.workflow_run.head_sha }}); iOS engine assemblies overlaid; app icon patched by scripts/patch-app-icon.py. Unsigned - sign it yourself (e.g. Sideloadly)."
           fi
           ok=0
           for i in 1 2 3 4; do
