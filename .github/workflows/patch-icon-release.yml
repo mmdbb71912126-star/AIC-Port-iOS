@@ -35,7 +35,7 @@ jobs:
           if [ "$ok" != "1" ]; then echo "::error::artifact download failed"; exit 1; fi
           IPA=$(find dist -maxdepth 3 -name '*.ipa' | head -n 1)
           test -n "$IPA"
-          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+          echo "IPA_PATH=$(realpath "$IPA")" >> "$GITHUB_ENV"
           ls -lh "$IPA"
 
       - name: Patch custom app icon into IPA
