@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AIC.iOS
 {
@@ -10,6 +12,8 @@ namespace AIC.iOS
     public class AICTouchOverlay : MonoBehaviour
     {
         private static AICTouchOverlay _instance;
+        private static readonly List<string> _errLines = new List<string>(8);
+        private static bool _logHooked;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         public static void AutoInit()
@@ -17,12 +21,47 @@ namespace AIC.iOS
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             Application.targetFrameRate = 60;
 
+            if (!_logHooked)
+            {
+                _logHooked = true;
+                Application.logMessageReceived += OnUnityLog;
+            }
+
             if (_instance == null)
             {
                 var go = new GameObject("[AIC_TouchOverlay]");
                 DontDestroyOnLoad(go);
                 _instance = go.AddComponent<AICTouchOverlay>();
             }
+        }
+
+        private static void OnUnityLog(string condition, string stackTrace, LogType type)
+        {
+            if (type != LogType.Exception && type != LogType.Error && type != LogType.Assert) return;
+            try
+            {
+                string head = condition == null ? "" : condition.Replace("\r", "");
+                int nl = head.IndexOf('\n');
+                if (nl >= 0) head = head.Substring(0, nl);
+                string trace = "";
+                if (!string.IsNullOrEmpty(stackTrace))
+                {
+                    string[] st = stackTrace.Replace("\r", "").Split('\n');
+                    trace = st.Length > 0 ? st[0] : "";
+                    if (st.Length > 1 && !string.IsNullOrEmpty(st[1])) trace += " | " + st[1];
+                }
+                string line = head + (trace.Length > 0 ? "\n  " + trace : "");
+                if (line.Length > 420) line = line.Substring(0, 420) + "...";
+                lock (_errLines)
+                {
+                    if (!_errLines.Contains(line))
+                    {
+                        _errLines.Add(line);
+                        if (_errLines.Count > 5) _errLines.RemoveAt(0);
+                    }
+                }
+            }
+            catch { }
         }
 
         // Layout constants
@@ -224,6 +263,27 @@ namespace AIC.iOS
             GUI.Box(btnMap, "MAP");
 
             GUI.color = prevColor;
+
+            // Runtime error panel: only shown when Unity logged an exception/error.
+            List<string> errs = null;
+            lock (_errLines) { if (_errLines.Count > 0) errs = new List<string>(_errLines); }
+            if (errs != null)
+            {
+                float pw = Screen.width * 0.72f;
+                float ph = Mathf.Min(Screen.height * 0.45f, 130f * scale + errs.Count * 78f * scale);
+                Rect pr = new Rect((Screen.width - pw) * 0.5f, Screen.height * 0.10f, pw, ph);
+                GUI.color = new Color(0f, 0f, 0f, 0.78f);
+                GUI.Box(pr, "");
+                GUI.color = Color.white;
+                var st = new GUIStyle(GUI.skin.label);
+                st.fontSize = Mathf.RoundToInt(17f * scale);
+                st.wordWrap = true;
+                st.alignment = TextAnchor.UpperLeft;
+                st.normal.textColor = new Color(1f, 0.55f, 0.5f, 1f);
+                string state = "scene=" + SceneManager.GetActiveScene().name + "  MTRX.prepared=" + XX.MTRX.prepared + "  KA=" + (XX.IN.KA != null);
+                string body = state + "\n" + string.Join("\n", errs.ToArray());
+                GUI.Label(new Rect(pr.x + 24f, pr.y + 16f, pr.width - 48f, pr.height - 32f), body, st);
+            }
         }
     }
 }
