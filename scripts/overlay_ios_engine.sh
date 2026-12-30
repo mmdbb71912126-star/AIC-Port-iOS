@@ -2,15 +2,20 @@
 set -euo pipefail
 
 # Overlay the official iOS-variant UnityEngine.*.dll onto the patched managed
-# assemblies before IL2CPP conversion.
+# assemblies before IL2CPP conversion, and put StreamingAssets where iOS expects it.
 #
-# The game package was built for macOS, so its Data/Managed folder contains the
-# macOS flavours of UnityEngine.*.dll. Those lack iOS-only scripting members
-# that the iOS playback engine calls through the scripting bridge at startup,
-# e.g. UnityEngine.AudioSettings/Mobile::InvokeOnMuteStateChanged (macOS build
-# only has the add_/remove_ event accessors). Without the iOS method,
-# -[UnityAppController startUnity:] crashes in il2cpp::vm::Method::GetParamCount
-# (null MethodInfo) while resolving the mute-state callback.
+# 1) The game package was built for macOS, so its Data/Managed folder contains the
+#    macOS flavours of UnityEngine.*.dll. Those lack iOS-only scripting members
+#    that the iOS playback engine calls through the scripting bridge at startup,
+#    e.g. UnityEngine.AudioSettings/Mobile::InvokeOnMuteStateChanged (macOS build
+#    only has the add_/remove_ event accessors). Without the iOS method,
+#    -[UnityAppController startUnity:] crashes in il2cpp::vm::Method::GetParamCount
+#    (null MethodInfo) while resolving the mute-state callback.
+#
+# 2) The game checks <Application.streamingAssetsPath>/mti_shader.dat at startup
+#    (XX.IN.checkLocalFileAvailable). On macOS that is Data/StreamingAssets, but on
+#    iOS it is <App>/Data/Raw so the check fails with the "Unable to read local
+#    files" scene unless the folder is named Raw.
 #
 # The Unity iOS Support package ships the correct assemblies under
 # iOSSupport/Variations/il2cpp/Releasearm64_managed. The same package is the
@@ -61,6 +66,16 @@ if ! grep -q "InvokeOnMuteStateChanged" "${ROOT_DIR}/PatchedManaged/UnityEngine.
   exit 1
 fi
 echo "[+] Overlaid $(ls "${IOS_MANAGED_DIR}"/UnityEngine*.dll | wc -l | tr -d ' ') iOS engine assemblies into PatchedManaged."
+
+# Stage StreamingAssets under the iOS name (Data/Raw) that Application.streamingAssetsPath resolves to.
+if [[ -d "${ROOT_DIR}/ConvertedData/StreamingAssets" ]]; then
+  rm -rf "${ROOT_DIR}/ConvertedData/Raw"
+  mv "${ROOT_DIR}/ConvertedData/StreamingAssets" "${ROOT_DIR}/ConvertedData/Raw"
+  echo "[+] Renamed ConvertedData/StreamingAssets -> ConvertedData/Raw for iOS streamingAssetsPath."
+elif [[ ! -d "${ROOT_DIR}/ConvertedData/Raw" ]]; then
+  echo "::error::Neither ConvertedData/StreamingAssets nor ConvertedData/Raw exists"
+  exit 1
+fi
 
 echo "[*] Rebuilding AIC.iOS touch overlay against iOS engine assemblies..."
 dotnet build "${ROOT_DIR}/src/AIC.iOS.csproj" -c Release
