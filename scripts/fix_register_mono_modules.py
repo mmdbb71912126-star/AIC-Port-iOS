@@ -6,14 +6,18 @@
    leaves gContext[4] null and the first ScriptableRenderContext() crashes
    (EXC_BAD_ACCESS at 0x58 in ShaderNameRegistry::FindShader).
 
-2) The stub's RegisterStaticallyLinkedModulesGranular() omits
-   RegisterModule_AssetBundle(). Without it, AssetBundleModuleRegistration.o is
-   never linked, SetIAssetBundle() is never called, gAssetBundle stays NULL and
-   AssetBundle.LoadFromFile crashes in GetAssetBundleFileSystem() (SIGSEGV at 0x0).
+2) The stub's RegisterStaticallyLinkedModulesGranular() only calls 32 of the 63
+   RegisterModule_*() functions present in libiPhone-lib.a.  The missing ones
+   (ContentLoad, AssetBundle, TextCoreFontEngine, TextCoreTextEngine, Director,
+   ...) leave their ModuleSpec frontends null: AssetBundle.LoadFromFile crashed
+   in GetAssetBundleFileSystem(), and without ContentLoad the Resources/asset
+   loading frontend is not initialized (title screen stays on the grey camera
+   clear colour with only the IMGUI touch overlay visible).
 
-The script is idempotent: it does nothing if the fixes are already present.
+The script is idempotent: it adds every module that is not already called.
 """
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,10 +28,15 @@ CALL_ANCHOR = '    RegisterUnityClass<NavMeshProjectSettings>("AI");\n'
 MARKER = "// --- Extra engine classes"
 
 MODULE_ANCHOR = "    void RegisterModule_Core();\n    RegisterModule_Core();\n"
-MODULE_FIX = (
-    "\n    void RegisterModule_AssetBundle();\n"
-    "    RegisterModule_AssetBundle();\n"
-)
+MODULE_MARKER = "// --- Extra engine modules"
+
+# High-value RegisterModule_* symbols from libiPhone-lib.a needed for content loading,
+# asset bundles and text/font support.  Other optional modules (AR/XR/curl/...) are
+# intentionally left out to avoid pulling in extra framework dependencies.
+ALL_MODULES = [
+    "AssetBundle", "ContentLoad", "Director", "Properties",
+    "TextCoreFontEngine", "TextCoreTextEngine",
+]
 
 # All exported by libiPhone-lib.a (__Z18RegisterUnityClassI<Name>EvPKc), alphabetical.
 CLASSES = [
@@ -55,6 +64,25 @@ CLASSES = [
 
 # GlobalGameManagers first: ShaderNameRegistry (gContext[4]) and OcclusionCullingSettings.
 FIRST_CALLS = ["ShaderNameRegistry", "OcclusionCullingSettings"]
+
+
+def ensure_modules(src):
+    """Insert RegisterModule_X declarations + calls for every module not yet called."""
+    called = set(re.findall(r"RegisterModule_([A-Za-z0-9_]+)\(\);", src))
+    missing = [m for m in ALL_MODULES if m not in called]
+    if not missing:
+        return src, []
+    block = []
+    if MODULE_MARKER not in src:
+        block.append("\n    " + MODULE_MARKER + " (auto-register everything linked from libiPhone-lib.a)")
+    for name in missing:
+        block.append(f"    void RegisterModule_{name}();")
+        block.append(f"    RegisterModule_{name}();")
+    injection = "\n".join(block) + "\n"
+    if src.count(MODULE_ANCHOR) != 1:
+        raise RuntimeError("module anchor lines not found or not unique in RegisterMonoModules.cpp")
+    src = src.replace(MODULE_ANCHOR, MODULE_ANCHOR + injection, 1)
+    return src, missing
 
 
 def main():
@@ -91,15 +119,12 @@ def main():
     else:
         print("[+] RegisterMonoModules.cpp already has the extra class registrations")
 
-    if "RegisterModule_AssetBundle" not in src:
-        if src.count(MODULE_ANCHOR) != 1:
-            print("::error::module anchor lines not found in RegisterMonoModules.cpp", file=sys.stderr)
-            return 1
-        src = src.replace(MODULE_ANCHOR, MODULE_ANCHOR + MODULE_FIX, 1)
+    src, missing = ensure_modules(src)
+    if missing:
         changed = True
-        print("[+] Injected RegisterModule_AssetBundle() call")
+        print(f"[+] Injected {len(missing)} missing engine module registrations: {', '.join(missing)}")
     else:
-        print("[+] RegisterMonoModules.cpp already registers the AssetBundle module")
+        print("[+] All engine modules are already registered")
 
     if changed:
         with open(PATH, "w", encoding="utf-8") as f:
