@@ -278,7 +278,6 @@ namespace AIC.iOS
                 var st = new GUIStyle(GUI.skin.label);
                 st.fontSize = Mathf.RoundToInt(17f * scale);
                 st.wordWrap = true;
-                st.alignment = TextAnchor.UpperLeft;
                 st.normal.textColor = new Color(1f, 0.55f, 0.5f, 1f);
                 string state = "scene=" + SceneManager.GetActiveScene().name + "  MTRX.prepared=" + XX.MTRX.prepared + "  KA=" + (XX.IN.KA != null);
                 string body = state + "\n" + string.Join("\n", errs.ToArray());
