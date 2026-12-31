@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -14,6 +15,8 @@ namespace AIC.iOS
         private static AICTouchOverlay _instance;
         private static readonly List<string> _errLines = new List<string>(8);
         private static bool _logHooked;
+        private static string _logHint = "";
+        private static float _lastLogRead = -10f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         public static void AutoInit()
@@ -47,11 +50,16 @@ namespace AIC.iOS
                 if (!string.IsNullOrEmpty(stackTrace))
                 {
                     string[] st = stackTrace.Replace("\r", "").Split('\n');
-                    trace = st.Length > 0 ? st[0] : "";
-                    if (st.Length > 1 && !string.IsNullOrEmpty(st[1])) trace += " | " + st[1];
+                    int maxLines = Math.Min(st.Length, 8);
+                    for (int i = 0; i < maxLines; i++)
+                    {
+                        if (string.IsNullOrEmpty(st[i])) continue;
+                        if (trace.Length > 0) trace += " | ";
+                        trace += st[i].Trim();
+                    }
                 }
                 string line = head + (trace.Length > 0 ? "\n  " + trace : "");
-                if (line.Length > 420) line = line.Substring(0, 420) + "...";
+                if (line.Length > 1000) line = line.Substring(0, 1000) + "...";
                 lock (_errLines)
                 {
                     if (!_errLines.Contains(line))
@@ -262,25 +270,61 @@ namespace AIC.iOS
             GUI.Box(btnMenu, "MENU");
             GUI.Box(btnMap, "MAP");
 
+            // Build marker for verifying the installed IPA version
+            GUI.color = new Color(1f, 0.9f, 0.35f, 0.85f);
+            GUI.Label(new Rect(Screen.width * 0.5f - 80f, 4f, 160f, 24f), "AIC build 25", GUI.skin.label);
+
             GUI.color = prevColor;
 
             // Runtime error panel: only shown when Unity logged an exception/error.
+            if (Time.unscaledTime - _lastLogRead > 1f)
+            {
+                _lastLogRead = Time.unscaledTime;
+                try
+                {
+                    string dir = Path.Combine(Application.persistentDataPath, "Logs");
+                    if (Directory.Exists(dir))
+                    {
+                        string[] files = Directory.GetFiles(dir, "*.txt");
+                        if (files.Length > 0)
+                        {
+                            Array.Sort(files, delegate(string a, string b) { return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)); });
+                            string txt = File.ReadAllText(files[0]);
+                            int ix = txt.LastIndexOf("不明なボタンスキン");
+                            if (ix >= 0)
+                            {
+                                int len = Math.Min(90, txt.Length - ix);
+                                _logHint = txt.Substring(ix, len).Replace("\n", " ").Replace("\r", " ");
+                            }
+                            else if (txt.Length > 300)
+                            {
+                                _logHint = txt.Substring(txt.Length - 300).Replace("\n", " ");
+                            }
+                            else
+                            {
+                                _logHint = txt.Replace("\n", " ");
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
             List<string> errs = null;
             lock (_errLines) { if (_errLines.Count > 0) errs = new List<string>(_errLines); }
             if (errs != null)
             {
-                float pw = Screen.width * 0.72f;
-                float ph = Mathf.Min(Screen.height * 0.45f, 130f * scale + errs.Count * 78f * scale);
+                float pw = Screen.width * 0.88f;
+                float ph = Mathf.Min(Screen.height * 0.78f, 170f * scale + errs.Count * 170f * scale);
                 Rect pr = new Rect((Screen.width - pw) * 0.5f, Screen.height * 0.10f, pw, ph);
                 GUI.color = new Color(0f, 0f, 0f, 0.78f);
                 GUI.Box(pr, "");
                 GUI.color = Color.white;
                 var st = new GUIStyle(GUI.skin.label);
-                st.fontSize = Mathf.RoundToInt(17f * scale);
+                st.fontSize = Mathf.RoundToInt(13f * scale);
                 st.wordWrap = true;
                 st.normal.textColor = new Color(1f, 0.55f, 0.5f, 1f);
                 string state = "scene=" + SceneManager.GetActiveScene().name + "  MTRX.prepared=" + XX.MTRX.prepared + "  KA=" + (XX.IN.KA != null);
-                string body = state + "\n" + string.Join("\n", errs.ToArray());
+                string body = "AIC build 25\n" + state + (_logHint.Length > 0 ? ("\nLOG: " + _logHint) : "") + "\n" + string.Join("\n", errs.ToArray());
                 GUI.Label(new Rect(pr.x + 24f, pr.y + 16f, pr.width - 48f, pr.height - 32f), body, st);
             }
         }
