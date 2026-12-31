@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using Mono.Cecil;
@@ -136,6 +136,33 @@ class Program
                                 il.Emit(OpCodes.Ret);
                                 Console.WriteLine($"  -> Neutralized generic icall {icallName}.");
                                 modified = true;
+                            }
+                        }
+                    }
+
+                    // 1d. Neutralize System.Security.SecurityManager.SecurityEnabled icalls.
+                    // The iOS playback engine / IL2CPP does not provide the Mono internal call
+                    // System.Security.SecurityManager::get_SecurityEnabled, so any call to
+                    // Assembly.GetName() throws MissingMethodException and aborts title loading.
+                    var securityManagerType = mod.Types.FirstOrDefault(t => t.FullName == "System.Security.SecurityManager");
+                    if (securityManagerType != null)
+                    {
+                        foreach (var propName in new[] { "get_SecurityEnabled", "set_SecurityEnabled" })
+                        {
+                            var sm = securityManagerType.Methods.FirstOrDefault(m => m.Name == propName && m.IsInternalCall);
+                            if (sm != null)
+                            {
+                                sm.IsInternalCall = false;
+                                sm.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                                sm.Body = new MethodBody(sm);
+                                var sil = sm.Body.GetILProcessor();
+                                if (propName == "get_SecurityEnabled")
+                                {
+                                    sil.Emit(OpCodes.Ldc_I4_0);
+                                }
+                                sil.Emit(OpCodes.Ret);
+                                modified = true;
+                                Console.WriteLine($"  -> Neutralized mscorlib icall SecurityManager::{propName}.");
                             }
                         }
                     }
