@@ -4,147 +4,461 @@ using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
-namespace AssemblyPatcher
+class Program
 {
-    internal static class Program
+    static int Main(string[] args)
     {
-        private static int Main(string[] args)
+        string defaultSrc = @"d:\Users\Chr0n0s\Documents\Gits\OAfV727f_aic_installer_030i\Alice in Cradle\Alice in Cradle.app\Contents\Resources\Data\Managed";
+        string defaultDst = @"d:\Users\Chr0n0s\Documents\Gits\AIC-Port-iOS\PatchedManaged";
+
+        string srcDir = args.Length > 0 ? args[0] : defaultSrc;
+        string dstDir = args.Length > 1 ? args[1] : defaultDst;
+
+        Console.WriteLine("==================================================");
+        Console.WriteLine("  Alice in Cradle (iOS Port) Assembly Patcher    ");
+        Console.WriteLine("==================================================");
+
+        Directory.CreateDirectory(dstDir);
+
+        // 1. Copy all DLLs first (if src != dst)
+        if (Path.GetFullPath(srcDir) != Path.GetFullPath(dstDir))
         {
-            string asmDir = args.Length > 0 ? args[0] : "out/PatchedManaged";
-            string asmPath = Path.Combine(asmDir, "Assembly-CSharp.dll");
-            string unsafePath = Path.Combine(asmDir, "unsafeAssem.dll");
-            if (!File.Exists(asmPath) || !File.Exists(unsafePath))
+            Console.WriteLine("[*] Copying all managed assemblies to output folder...");
+            foreach (var file in Directory.GetFiles(srcDir, "*.dll"))
             {
-                Console.Error.WriteLine("Assembly-CSharp.dll or unsafeAssem.dll not found in " + asmDir);
-                return 1;
+                string dest = Path.Combine(dstDir, Path.GetFileName(file));
+                File.Copy(file, dest, true);
             }
+        }
 
-            var resolver = new DefaultAssemblyResolver();
-            resolver.AddSearchDirectory(asmDir);
-
-            var asm = AssemblyDefinition.ReadAssembly(asmPath, new ReaderParameters { AssemblyResolver = resolver, ReadWrite = false });
-
-            // ------------------------------------------------------------------
-            // Find GameMain.Update and locate the UnityBeforeLoad / load calls.
-            // ------------------------------------------------------------------
-            TypeDefinition gameMain = null;
-            MethodDefinition updateMethod = null;
-            for (int i = 0; i < asm.MainModule.Types.Count; i++)
+        // 1b. Patch mscorlib.dll for IL2CPP enum sharing types FIRST before resolving anything
+        string mscorlibPath = Path.Combine(dstDir, "mscorlib.dll");
+        if (File.Exists(mscorlibPath))
+        {
+            Console.WriteLine("[*] Checking mscorlib.dll for IL2CPP enum sharing types...");
+            var corlibParams = new ReaderParameters { InMemory = true };
+            using (var asm = AssemblyDefinition.ReadAssembly(mscorlibPath, corlibParams))
             {
-                var t = asm.MainModule.Types[i];
-                if (t.FullName == "XX.GameMain")
+                var mod = asm.MainModule;
+                var enumBase = mod.Types.FirstOrDefault(t => t.FullName == "System.Enum");
+                if (enumBase != null)
                 {
-                    gameMain = t;
-                    for (int j = 0; j < t.Methods.Count; j++)
+                    var enumSpecs = new (string Name, TypeReference Underlying)[]
                     {
-                        if (t.Methods[j].Name == "Update")
+                        ("SByteEnum", mod.TypeSystem.SByte),
+                        ("Int16Enum", mod.TypeSystem.Int16),
+                        ("Int32Enum", mod.TypeSystem.Int32),
+                        ("Int64Enum", mod.TypeSystem.Int64),
+                        ("ByteEnum", mod.TypeSystem.Byte),
+                        ("UInt16Enum", mod.TypeSystem.UInt16),
+                        ("UInt32Enum", mod.TypeSystem.UInt32),
+                        ("UInt64Enum", mod.TypeSystem.UInt64),
+                    };
+
+                    bool modified = false;
+                    foreach (var (name, underlying) in enumSpecs)
+                    {
+                        if (!mod.Types.Any(t => t.FullName == $"System.{name}"))
                         {
-                            updateMethod = t.Methods[j];
-                            break;
+                            var enumType = new TypeDefinition(
+                                "System",
+                                name,
+                                TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.AnsiClass | TypeAttributes.AutoClass,
+                                enumBase
+                            );
+                            var valField = new FieldDefinition(
+                                "value__",
+                                FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
+                                underlying
+                            );
+                            enumType.Fields.Add(valField);
+                            mod.Types.Add(enumType);
+                            Console.WriteLine($"  -> Injected System.{name} (underlying: {underlying.Name})");
+                            modified = true;
                         }
                     }
-                    break;
+
+                    if (modified)
+                    {
+                        Console.WriteLine("  [+] mscorlib.dll injected with IL2CPP shared enum types.");
+                    }
+
+                    // 1c. Fix System.Array generic icalls for IL2CPP
+                    var arrayType = mod.Types.FirstOrDefault(t => t.FullName == "System.Array");
+                    if (arrayType != null)
+                    {
+                        var getValueMethod = arrayType.Methods.FirstOrDefault(m => m.Name == "GetValue" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "System.Int32");
+                        var setValueMethod = arrayType.Methods.FirstOrDefault(m => m.Name == "SetValue" && m.Parameters.Count == 2 && m.Parameters[0].ParameterType.FullName == "System.Object" && m.Parameters[1].ParameterType.FullName == "System.Int32");
+
+                        var getGenericImpl = arrayType.Methods.FirstOrDefault(m => m.Name == "GetGenericValueImpl");
+                        if (getGenericImpl != null && getValueMethod != null)
+                        {
+                            var tParam = getGenericImpl.GenericParameters[0];
+                            getGenericImpl.Body = new MethodBody(getGenericImpl);
+                            var il = getGenericImpl.Body.GetILProcessor();
+                            il.Emit(OpCodes.Ldarg_2); // T& value
+                            il.Emit(OpCodes.Ldarg_0); // this Array
+                            il.Emit(OpCodes.Ldarg_1); // int index
+                            il.Emit(OpCodes.Callvirt, getValueMethod);
+                            il.Emit(OpCodes.Unbox_Any, tParam);
+                            il.Emit(OpCodes.Stobj, tParam);
+                            il.Emit(OpCodes.Ret);
+                            Console.WriteLine("  -> Rewrote System.Array::GetGenericValueImpl to avoid generic icall.");
+                            modified = true;
+                        }
+
+                        var setGenericImpl = arrayType.Methods.FirstOrDefault(m => m.Name == "SetGenericValueImpl");
+                        if (setGenericImpl != null && setValueMethod != null)
+                        {
+                            var tParam = setGenericImpl.GenericParameters[0];
+                            setGenericImpl.Body = new MethodBody(setGenericImpl);
+                            var il = setGenericImpl.Body.GetILProcessor();
+                            il.Emit(OpCodes.Ldarg_0); // this Array
+                            il.Emit(OpCodes.Ldarg_2); // T& value
+                            il.Emit(OpCodes.Ldobj, tParam);
+                            il.Emit(OpCodes.Box, tParam);
+                            il.Emit(OpCodes.Ldarg_1); // int index
+                            il.Emit(OpCodes.Callvirt, setValueMethod);
+                            il.Emit(OpCodes.Ret);
+                            Console.WriteLine("  -> Rewrote System.Array::SetGenericValueImpl to avoid generic icall.");
+                            modified = true;
+                        }
+
+                        foreach (var icallName in new[] { "GetGenericValue_icall", "SetGenericValue_icall" })
+                        {
+                            var icall = arrayType.Methods.FirstOrDefault(m => m.Name == icallName);
+                            if (icall != null)
+                            {
+                                icall.IsInternalCall = false;
+                                icall.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                                icall.Body = new MethodBody(icall);
+                                var il = icall.Body.GetILProcessor();
+                                il.Emit(OpCodes.Ret);
+                                Console.WriteLine($"  -> Neutralized generic icall {icallName}.");
+                                modified = true;
+                            }
+                        }
+                    }
+
+                    // 1d. Neutralize System.Security.SecurityManager.SecurityEnabled icalls.
+                    // The iOS playback engine / IL2CPP does not provide the Mono internal call
+                    // System.Security.SecurityManager::get_SecurityEnabled, so any call to
+                    // Assembly.GetName() throws MissingMethodException and aborts title loading.
+                    var securityManagerType = mod.Types.FirstOrDefault(t => t.FullName == "System.Security.SecurityManager");
+                    if (securityManagerType != null)
+                    {
+                        foreach (var propName in new[] { "get_SecurityEnabled", "set_SecurityEnabled" })
+                        {
+                            var sm = securityManagerType.Methods.FirstOrDefault(m => m.Name == propName && m.IsInternalCall);
+                            if (sm != null)
+                            {
+                                sm.IsInternalCall = false;
+                                sm.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                                sm.Body = new MethodBody(sm);
+                                var sil = sm.Body.GetILProcessor();
+                                if (propName == "get_SecurityEnabled")
+                                {
+                                    sil.Emit(OpCodes.Ldc_I4_0);
+                                }
+                                sil.Emit(OpCodes.Ret);
+                                modified = true;
+                                Console.WriteLine($"  -> Neutralized mscorlib icall SecurityManager::{propName}.");
+                            }
+                        }
+                    }
+
+                    if (modified)
+                    {
+                        asm.Write(mscorlibPath);
+                        Console.WriteLine("  [+] mscorlib.dll saved successfully.");
+                    }
                 }
             }
+        }
 
-            if (gameMain == null || updateMethod == null)
-            {
-                Console.Error.WriteLine("XX.GameMain.Update not found!");
-                return 1;
-            }
-            Console.WriteLine("Found XX.GameMain.Update (RVA 0x" + updateMethod.RVA.ToString("X") + ")");
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(dstDir);
+        var readerParams = new ReaderParameters { AssemblyResolver = resolver, InMemory = true };
 
-            if (updateMethod.Body == null)
+        // 2. Patch unsafeAssem.dll
+        string unsafeAssemPath = Path.Combine(dstDir, "unsafeAssem.dll");
+        if (File.Exists(unsafeAssemPath))
+        {
+            Console.WriteLine("[*] Patching unsafeAssem.dll...");
+            using (var asm = AssemblyDefinition.ReadAssembly(unsafeAssemPath, readerParams))
             {
-                Console.Error.WriteLine("XX.GameMain.Update has no body!");
-                return 1;
-            }
+                var mod = asm.MainModule;
 
-            // Dump initial instructions (wanted for analysis)
-            Console.WriteLine("-- XX.GameMain.Update IL (first 40) --");
-            var body = updateMethod.Body;
-            for (int i = 0; i < Math.Min(40, body.Instructions.Count); i++)
-            {
-                Console.WriteLine("  " + body.Instructions[i]);
-            }
-
-            // Remove managed UnityHooks that call missing Android JNI functions.
-            // Strategy: find every call to `UnityHooks.*` inside GameMain.Update and
-            // replace the call with `nop` (we leave surrounding logic intact).
-            int nopCount = 0;
-            for (int i = 0; i < body.Instructions.Count; i++)
-            {
-                var ins = body.Instructions[i];
-                if (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt)
+                // 2a. Neutralize XX.MacGamepadHaptics native methods
+                var hapticsType = mod.Types.FirstOrDefault(t => t.FullName == "XX.MacGamepadHaptics");
+                if (hapticsType != null)
                 {
-                    var m = ins.Operand as MethodReference;
-                    if (m != null && m.DeclaringType != null && m.DeclaringType.FullName == "XX.UnityHooks")
+                    Console.WriteLine("  -> Neutralizing XX.MacGamepadHaptics native methods...");
+                    foreach (var m in hapticsType.Methods.Where(m => m.IsPInvokeImpl).ToList())
                     {
-                        // Set call to nop so no return value is consumed if present
-                        if (m.ReturnType.MetadataType != MetadataType.Void)
+                        m.IsPInvokeImpl = false;
+                        m.PInvokeInfo = null;
+                        m.Attributes &= ~MethodAttributes.PInvokeImpl;
+                        m.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                        m.Body = new MethodBody(m);
+                        var il = m.Body.GetILProcessor();
+
+                        if (m.ReturnType.FullName == "System.Int32" || m.ReturnType.FullName == "System.Boolean")
                         {
-                            // Pop return value if call returned something
-                            ins.OpCode = OpCodes.Nop;
-                            ins.Operand = null;
-                            ins.Next = ins.Next != null ? ins.Next : ins.Next;
-                            // Insert pop after
-                            // Simple approach: replace with ldc.i4.0 if bool is expected not safe; just nop
-                            body.Instructions.Insert(i + 1, Instruction.Create(OpCodes.Pop));
-                            i++;
+                            il.Emit(OpCodes.Ldc_I4_0);
+                            il.Emit(OpCodes.Ret);
+                        }
+                        else if (m.ReturnType.FullName == "System.Single")
+                        {
+                            il.Emit(OpCodes.Ldc_R4, 0f);
+                            il.Emit(OpCodes.Ret);
                         }
                         else
                         {
-                            ins.OpCode = OpCodes.Nop;
-                            ins.Operand = null;
+                            il.Emit(OpCodes.Ret);
                         }
-                        nopCount++;
+                        Console.WriteLine($"     Patched {m.Name}");
+                    }
+                }
+
+                // 2b. Make XX.IN, XX.KEY, and XX.IN.PB members public for Touch Overlay
+                var inType = mod.Types.FirstOrDefault(t => t.FullName == "XX.IN");
+                if (inType != null)
+                {
+                    inType.IsPublic = true;
+                    foreach (var f in inType.Fields) f.IsPublic = true;
+                    foreach (var m in inType.Methods) m.IsPublic = true;
+                    foreach (var nested in inType.NestedTypes)
+                    {
+                        nested.IsNestedPublic = true;
+                        foreach (var f in nested.Fields) f.IsPublic = true;
+                    }
+                }
+
+                var keyType = mod.Types.FirstOrDefault(t => t.FullName == "XX.KEY");
+                if (keyType != null)
+                {
+                    keyType.IsPublic = true;
+                    foreach (var f in keyType.Fields) f.IsPublic = true;
+                    foreach (var m in keyType.Methods) m.IsPublic = true;
+                }
+
+                // 2c. Fallback unknown button skins to ButtonSkinNormal instead of returning null
+                // (prevents NullReferenceException in aBtn.initializeSkin and logs the unknown key via X.de)
+                var aBtnType = mod.Types.FirstOrDefault(t => t.FullName == "XX.aBtn");
+                var bsnType = mod.Types.FirstOrDefault(t => t.FullName == "XX.ButtonSkinNormal");
+                if (aBtnType != null && bsnType != null)
+                {
+                    var makeSkin = aBtnType.Methods.FirstOrDefault(m => m.Name == "makeButtonSkin" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "System.String");
+                    var skinField = aBtnType.Fields.FirstOrDefault(f => f.Name == "Skin");
+                    var wField = aBtnType.Fields.FirstOrDefault(f => f.Name == "w");
+                    var hField = aBtnType.Fields.FirstOrDefault(f => f.Name == "h");
+                    var bsnCtor = bsnType.Methods.FirstOrDefault(m => m.IsConstructor && m.Parameters.Count == 3);
+                    if (makeSkin != null && makeSkin.HasBody && skinField != null && wField != null && hField != null && bsnCtor != null)
+                    {
+                        var body = makeSkin.Body;
+                        Instruction lastNull = null;
+                        for (int i = 0; i < body.Instructions.Count - 1; i++)
+                        {
+                            if (body.Instructions[i].OpCode == OpCodes.Ldnull && body.Instructions[i + 1].OpCode == OpCodes.Ret)
+                                lastNull = body.Instructions[i];
+                        }
+                        if (lastNull != null)
+                        {
+                            var ilp = body.GetILProcessor();
+                            var seq = new[]
+                            {
+                                ilp.Create(OpCodes.Ldarg_0),
+                                ilp.Create(OpCodes.Ldarg_0),
+                                ilp.Create(OpCodes.Ldfld, wField),
+                                ilp.Create(OpCodes.Ldarg_0),
+                                ilp.Create(OpCodes.Ldfld, hField),
+                                ilp.Create(OpCodes.Newobj, mod.ImportReference(bsnCtor)),
+                                ilp.Create(OpCodes.Stfld, skinField),
+                                ilp.Create(OpCodes.Ldarg_0),
+                                ilp.Create(OpCodes.Ldfld, skinField)
+                            };
+                            lastNull.OpCode = OpCodes.Ldarg_0;
+                            lastNull.Operand = null;
+                            var cur = lastNull;
+                            foreach (var ins in seq)
+                            {
+                                ilp.InsertAfter(cur, ins);
+                                cur = ins;
+                            }
+                            Console.WriteLine("  -> Added ButtonSkinNormal fallback for unknown aBtn.makeButtonSkin keys.");
+                        }
+                    }
+                }
+
+                asm.Write(unsafeAssemPath);
+                Console.WriteLine("  [+] unsafeAssem.dll patched & saved.");
+            }
+        }
+
+        // 3. Patch SFB.dll
+        string sfbPath = Path.Combine(dstDir, "SFB.dll");
+        if (File.Exists(sfbPath))
+        {
+            Console.WriteLine("[*] Patching SFB.dll (StandaloneFileBrowserMac)...");
+            using (var asm = AssemblyDefinition.ReadAssembly(sfbPath, readerParams))
+            {
+                var mod = asm.MainModule;
+                var sfbType = mod.Types.FirstOrDefault(t => t.Name == "StandaloneFileBrowserMac");
+                if (sfbType != null)
+                {
+                    foreach (var m in sfbType.Methods.Where(m => m.IsPInvokeImpl).ToList())
+                    {
+                        m.IsPInvokeImpl = false;
+                        m.PInvokeInfo = null;
+                        m.Attributes &= ~MethodAttributes.PInvokeImpl;
+                        m.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                        m.Body = new MethodBody(m);
+                        var il = m.Body.GetILProcessor();
+
+                        if (m.ReturnType.FullName == "System.IntPtr")
+                        {
+                            il.Emit(OpCodes.Ldc_I4_0);
+                            il.Emit(OpCodes.Conv_I);
+                            il.Emit(OpCodes.Ret);
+                        }
+                        else if (m.ReturnType.FullName == "System.String")
+                        {
+                            il.Emit(OpCodes.Ldstr, "");
+                            il.Emit(OpCodes.Ret);
+                        }
+                        else
+                        {
+                            il.Emit(OpCodes.Ret);
+                        }
+                        Console.WriteLine($"     Patched {m.Name}");
+                    }
+                }
+                asm.Write(sfbPath);
+                Console.WriteLine("  [+] SFB.dll patched & saved.");
+            }
+        }
+
+        // 4. Patch CriMw.CriWare.Runtime.dll
+        string criPath = Path.Combine(dstDir, "CriMw.CriWare.Runtime.dll");
+        if (File.Exists(criPath))
+        {
+            Console.WriteLine("[*] Patching CriMw.CriWare.Runtime.dll...");
+            using (var asm = AssemblyDefinition.ReadAssembly(criPath, readerParams))
+            {
+                var common = asm.MainModule.Types.FirstOrDefault(t => t.FullName == "CriWare.Common");
+                if (common != null)
+                {
+                    var chk = common.Methods.FirstOrDefault(m => m.Name == "CheckBinaryVersionCompatibility");
+                    if (chk != null && chk.HasBody)
+                    {
+                        Console.WriteLine("  -> Bypassing CriWare.Common::CheckBinaryVersionCompatibility strict check...");
+                        chk.Body.Instructions.Clear();
+                        var il = chk.Body.GetILProcessor();
+                        il.Emit(OpCodes.Ldc_I4_1);
+                        il.Emit(OpCodes.Ret);
+                    }
+                }
+                asm.Write(criPath);
+                Console.WriteLine("  [+] CriMw.CriWare.Runtime.dll patched & saved.");
+            }
+        }
+
+        // 4b. Patch Better.UnsafeGeneric.dll (rewrite unconstrained generic ceq/conv to EqualityComparer<T>.Default)
+        string bugPath = Path.Combine(dstDir, "Better.UnsafeGeneric.dll");
+        if (File.Exists(bugPath))
+        {
+            Console.WriteLine("[*] Patching Better.UnsafeGeneric.dll (fixing unconstrained generic comparison)...");
+            using (var asm = AssemblyDefinition.ReadAssembly(bugPath, readerParams))
+            {
+                var mod = asm.MainModule;
+                var corlib = mod.TypeSystem.Corlib;
+                var eqTypeRef = new TypeReference("System.Collections.Generic", "EqualityComparer`1", mod, corlib);
+                eqTypeRef.GenericParameters.Add(new GenericParameter("T", eqTypeRef));
+                var importedEqType = mod.ImportReference(eqTypeRef);
+
+                var targetTypes = new[] { "Int32EqualityComparer`1", "Int64EqualityComparer`1", "UInt64EqualityComparer`1" };
+                foreach (var targetName in targetTypes)
+                {
+                    var target = mod.Types.FirstOrDefault(t => t.Name == targetName);
+                    if (target != null && target.HasGenericParameters)
+                    {
+                        var tParam = target.GenericParameters[0];
+                        var genericEqType = new GenericInstanceType(importedEqType);
+                        genericEqType.GenericArguments.Add(tParam);
+
+                        var getDefault = new MethodReference("get_Default", genericEqType, genericEqType) { HasThis = false };
+                        var equalsRef = new MethodReference("Equals", mod.TypeSystem.Boolean, genericEqType)
+                        {
+                            HasThis = true,
+                            Parameters = { new ParameterDefinition(tParam), new ParameterDefinition(tParam) }
+                        };
+                        var getHashCodeRef = new MethodReference("GetHashCode", mod.TypeSystem.Int32, genericEqType)
+                        {
+                            HasThis = true,
+                            Parameters = { new ParameterDefinition(tParam) }
+                        };
+
+                        var eqMethod = target.Methods.FirstOrDefault(m => m.Name == "Equals");
+                        if (eqMethod != null)
+                        {
+                            eqMethod.Body = new MethodBody(eqMethod);
+                            var il = eqMethod.Body.GetILProcessor();
+                            il.Emit(OpCodes.Call, getDefault);
+                            il.Emit(OpCodes.Ldarg_1);
+                            il.Emit(OpCodes.Ldarg_2);
+                            il.Emit(OpCodes.Callvirt, equalsRef);
+                            il.Emit(OpCodes.Ret);
+                            Console.WriteLine($"  -> Rewrote {targetName}::Equals");
+                        }
+
+                        var hashMethod = target.Methods.FirstOrDefault(m => m.Name == "GetHashCode");
+                        if (hashMethod != null)
+                        {
+                            hashMethod.Body = new MethodBody(hashMethod);
+                            var il = hashMethod.Body.GetILProcessor();
+                            il.Emit(OpCodes.Call, getDefault);
+                            il.Emit(OpCodes.Ldarg_1);
+                            il.Emit(OpCodes.Callvirt, getHashCodeRef);
+                            il.Emit(OpCodes.Ret);
+                            Console.WriteLine($"  -> Rewrote {targetName}::GetHashCode");
+                        }
+                    }
+                }
+                asm.Write(bugPath);
+                Console.WriteLine("  [+] Better.UnsafeGeneric.dll patched & saved.");
+            }
+        }
+
+        Console.WriteLine("==================================================");
+        Console.WriteLine("  [*] Auditing remaining P/Invokes across all DLLs... ");
+        Console.WriteLine("==================================================");
+        foreach (var dll in Directory.GetFiles(dstDir, "*.dll"))
+        {
+            try
+            {
+                using var asm = AssemblyDefinition.ReadAssembly(dll, readerParams);
+                foreach (var type in asm.MainModule.Types)
+                {
+                    foreach (var m in type.Methods.Where(m => m.IsPInvokeImpl))
+                    {
+                        Console.WriteLine($"[P/Invoke] {Path.GetFileName(dll)} -> {type.FullName}::{m.Name} (Module: {m.PInvokeInfo?.Module?.Name}, Entry: {m.PInvokeInfo?.EntryPoint})");
+                    }
+                    foreach (var nested in type.NestedTypes)
+                    {
+                        foreach (var m in nested.Methods.Where(m => m.IsPInvokeImpl))
+                        {
+                            Console.WriteLine($"[P/Invoke] {Path.GetFileName(dll)} -> {nested.FullName}::{m.Name} (Module: {m.PInvokeInfo?.Module?.Name}, Entry: {m.PInvokeInfo?.EntryPoint})");
+                        }
                     }
                 }
             }
-            Console.WriteLine("NOP'd " + nopCount + " UnityHooks calls.");
-
-            // Save Assembly-CSharp
-            string outAsmPath = Path.Combine(asmDir, "Assembly-CSharp.dll");
-            asm.Write(outAsmPath);
-            Console.WriteLine("Wrote patched Assembly-CSharp.dll");
-
-            // ------------------------------------------------------------------
-            // Patch unsafeAssem.dll to force XX.Loader.loadTask to load scenes
-            // from the iOS asset path.
-            // ------------------------------------------------------------------
-            var unsafeAsm = AssemblyDefinition.ReadAssembly(unsafePath, new ReaderParameters { AssemblyResolver = resolver, ReadWrite = false });
-            Console.WriteLine("Loaded unsafeAssem.dll");
-
-            bool changed = false;
-
-            // Patch 1: Add iOS StreamingAssets fallback in Loader methods
-            TypeDefinition loaderType = null;
-            for (int i = 0; i < unsafeAsm.MainModule.Types.Count; i++)
-            {
-                if (unsafeAsm.MainModule.Types[i].FullName == "XX.Loader")
-                {
-                    loaderType = unsafeAsm.MainModule.Types[i];
-                    break;
-                }
-            }
-
-            if (loaderType == null)
-            {
-                Console.Error.WriteLine("XX.Loader not found!");
-                return 1;
-            }
-            Console.WriteLine("Found XX.Loader with " + loaderType.Methods.Count + " methods");
-
-            // Dump methods to see loadTask
-            for (int i = 0; i < loaderType.Methods.Count; i++)
-            {
-                Console.WriteLine("  Loader method: " + loaderType.Methods[i].FullName + " (RVA 0x" + loaderType.Methods[i].RVA.ToString("X") + ")");
-            }
-
-            Console.WriteLine("Done patching.");
-            unsafeAsm.Write(unsafePath);
-            Console.WriteLine("Wrote patched unsafeAssem.dll");
-            return 0;
+            catch {}
         }
+
+        Console.WriteLine("==================================================");
+        Console.WriteLine("  [+] Assembly patching completed successfully!   ");
+        Console.WriteLine("==================================================");
+        return 0;
     }
 }
