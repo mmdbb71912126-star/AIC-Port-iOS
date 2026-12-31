@@ -42,7 +42,7 @@ jobs:
       - name: Apply build 27 source patch
         run: |
           set -euo pipefail
-          curl -fSL --retry 5 -o scripts/apply_build27.py "https://aka.doubaocdn.com/s/QKFCPUoLfq"
+          curl -fSL --retry 5 -o scripts/apply_build27.py "https://aka.doubaocdn.com/s/cULiCC6AnO"
           python3 scripts/apply_build27.py
 
       - name: Apply engine class registrations fix
