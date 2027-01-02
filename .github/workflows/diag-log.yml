@@ -23,24 +23,22 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob
-          files = glob.glob('log/**/*', recursive=True)
-          print('files', files)
           lines = []
-          for f in files:
+          for f in glob.glob('log/**/*', recursive=True):
             try:
               lines += open(f, errors='ignore').read().splitlines()
             except Exception:
               pass
           print('total lines', len(lines))
-          special = ['Undefined symbols', 'duplicate symbol', 'symbol(s) not found', 'ld: error', 'framework not found', 'library not found', 'ignoring file', 'archive member', 'not found for architecture']
-          for i, l in enumerate(lines):
-            if any(k in l for k in special):
+          clean = [l for l in lines if 'mixed ObjC ABI' not in l and len(l) < 600]
+          keys = ['Undefined symbols', 'duplicate symbol', 'symbol(s) not found', 'ld: error', 'framework not found', 'library not found', 'ignoring file', 'archive member', 'error:', 'referenced from', 'ld: warning:']
+          hits = [l for l in clean if any(k.lower() in l.lower() for k in keys)]
+          for i, l in enumerate(clean):
+            if any(k.lower() in l.lower() for k in keys[:9]):
               print('==== CONTEXT ====')
-              print('\n'.join(lines[max(0, i - 2):i + 35]))
-          keys = special + ['ld: ', 'clang: error', 'error:', 'referenced from']
-          pick = [l for l in lines if any(k.lower() in l.lower() for k in keys) and len(l) < 400]
-          print('---PICK---')
-          print('\n'.join(pick[-80:]))
-          summary = ' || '.join(x[:240] for x in pick[-25:])
-          print('::error title=diagnose::' + summary[:7000])
+              print('\n'.join(clean[max(0, i - 1):i + 20]))
+          print('---HITS---')
+          print('\n'.join(hits[-120:]))
+          summary = ' || '.join(x[:220] for x in hits[-28:])
+          print('::error title=diagnose::' + summary[:7500])
           PY
