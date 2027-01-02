@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: aic-port-ios-build
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -60,7 +64,7 @@ jobs:
       - name: Apply build 30 source patch (audio + minimal HUD + spacing + map fix)
         run: |
           set -euo pipefail
-          curl -fSL --retry 5 -o scripts/apply_build30.py "https://aka.doubaocdn.com/s/CtSfUzygFv"
+          curl -fSL --retry 5 -o scripts/apply_build30.py "https://aka.doubaocdn.com/s/kCHTccpYrz"
           python3 scripts/apply_build30.py
 
       - name: Apply engine class registrations fix
@@ -116,7 +120,7 @@ jobs:
           rc=$?
           tail -n 120 "${RUNNER_TEMP}/aic_build.log"
           if [ $rc -ne 0 ]; then
-            python3 -c "import os; p=os.environ.get('RUNNER_TEMP','/tmp')+'/aic_build.log'; lines=open(p,errors='ignore').read().splitlines(); pick=[l for l in lines if any(k in l.lower() for k in ['::error::','error:','exception','failed','abort','assert','error cs','error lc'])]; pick=pick[-25:] if pick else lines[-50:]; print('::error title=buildlog::'+'%0A'.join(x[:300] for x in pick)[:7000])"
+            python3 -c "import os; p=os.environ.get('RUNNER_TEMP','/tmp')+'/aic_build.log'; lines=open(p,errors='ignore').read().splitlines(); keys=['::error::','error:','duplicate symbol','undefined symbols','symbol(s) not found','framework not found','library not found','ignoring file','archive member']; pick=[l for l in lines if 'mixed ObjC ABI' not in l and len(l)<400 and any(k in l.lower() for k in keys)]; pick=pick[-35:] if pick else [l[:300] for l in lines[-50:]]; print('::error title=buildlog::'+'%0A'.join(x[:300] for x in pick)[:7000])"
             exit $rc
           fi
 
