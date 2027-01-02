@@ -1,0 +1,46 @@
+name: Diagnose Build Log
+
+on:
+  push:
+    paths:
+      - '.github/workflows/diag-log.yml'
+
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download failed build log
+        uses: actions/download-artifact@v4
+        with:
+          name: aic-build-log
+          run-id: 53325862652
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: log
+      - name: Extract error
+        run: |
+          python3 - <<'PY'
+          import glob
+          files = glob.glob('log/**/*', recursive=True)
+          print('files', files)
+          lines = []
+          for f in files:
+            try:
+              lines += open(f, errors='ignore').read().splitlines()
+            except Exception:
+              pass
+          print('total lines', len(lines))
+          special = ['Undefined symbols', 'duplicate symbol', 'symbol(s) not found', 'ld: error', 'framework not found', 'library not found', 'ignoring file', 'archive member', 'not found for architecture']
+          for i, l in enumerate(lines):
+            if any(k in l for k in special):
+              print('==== CONTEXT ====')
+              print('\n'.join(lines[max(0, i - 2):i + 35]))
+          keys = special + ['ld: ', 'clang: error', 'error:', 'referenced from']
+          pick = [l for l in lines if any(k.lower() in l.lower() for k in keys) and len(l) < 400]
+          print('---PICK---')
+          print('\n'.join(pick[-80:]))
+          summary = ' || '.join(x[:240] for x in pick[-25:])
+          print('::error title=diagnose::' + summary[:7000])
+          PY
