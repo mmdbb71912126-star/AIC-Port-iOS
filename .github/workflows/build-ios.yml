@@ -110,15 +110,7 @@ jobs:
           rc=$?
           tail -n 120 "${RUNNER_TEMP}/aic_build.log"
           if [ $rc -ne 0 ]; then
-            python3 - <<'PY'
-import os
-p = os.environ.get('RUNNER_TEMP', '/tmp') + '/aic_build.log'
-lines = open(p, errors='ignore').read().splitlines()
-pick = [l for l in lines if any(k in l.lower() for k in ['::error::', 'error:', 'exception', 'failed', 'abort', 'assert', 'error cs', 'error lc'])]
-pick = pick[-25:] if pick else lines[-50:]
-msg = '%0A'.join(x[:300] for x in pick)[:7000]
-print('::error title=buildlog::' + msg)
-PY
+            python3 -c "import os; p=os.environ.get('RUNNER_TEMP','/tmp')+'/aic_build.log'; lines=open(p,errors='ignore').read().splitlines(); pick=[l for l in lines if any(k in l.lower() for k in ['::error::','error:','exception','failed','abort','assert','error cs','error lc'])]; pick=pick[-25:] if pick else lines[-50:]; print('::error title=buildlog::'+'%0A'.join(x[:300] for x in pick)[:7000])"
             exit $rc
           fi
 
