@@ -67,6 +67,12 @@ jobs:
           curl -fSL --retry 5 -o scripts/apply_build30.py "https://aka.doubaocdn.com/s/kCHTccpYrz"
           python3 scripts/apply_build30.py
 
+      - name: Apply build 31 source patch (audio init fix + bigger text spacing + key layout editor)
+        run: |
+          set -euo pipefail
+          curl -fSL --retry 5 -o scripts/apply_build31.py "https://aka.doubaocdn.com/s/W5UcqULpyU"
+          python3 scripts/apply_build31.py
+
       - name: Apply engine class registrations fix
         run: python3 scripts/fix_register_mono_modules.py
 
