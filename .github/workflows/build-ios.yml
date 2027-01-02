@@ -45,6 +45,12 @@ jobs:
           curl -fSL --retry 5 -o scripts/apply_build27.py "https://aka.doubaocdn.com/s/cULiCC6AnO"
           python3 scripts/apply_build27.py
 
+      - name: Apply build 28 source patch
+        run: |
+          set -euo pipefail
+          curl -fSL --retry 5 -o scripts/apply_build28.py "https://aka.doubaocdn.com/s/dxUWkXydUY"
+          python3 scripts/apply_build28.py
+
       - name: Apply engine class registrations fix
         run: python3 scripts/fix_register_mono_modules.py
 
