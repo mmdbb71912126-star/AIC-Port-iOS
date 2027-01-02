@@ -54,7 +54,7 @@ jobs:
       - name: Apply build 29 source patch
         run: |
           set -euo pipefail
-          curl -fSL --retry 5 -o scripts/apply_build29.py "https://aka.doubaocdn.com/s/FUaIehRLUU"
+          curl -fSL --retry 5 -o scripts/apply_build29.py "https://aka.doubaocdn.com/s/RdTZ662z46"
           python3 scripts/apply_build29.py
 
       - name: Apply engine class registrations fix
@@ -104,8 +104,31 @@ jobs:
 
       - name: Execute iOS Port Build Pipeline
         run: |
+          set +e
           perl -pi -e 's/0\.30i/0.30k/g' scripts/build-ios.sh
-          bash scripts/build-ios.sh
+          bash scripts/build-ios.sh > "${RUNNER_TEMP}/aic_build.log" 2>&1
+          rc=$?
+          tail -n 120 "${RUNNER_TEMP}/aic_build.log"
+          if [ $rc -ne 0 ]; then
+            python3 - <<'PY'
+import os
+p = os.environ.get('RUNNER_TEMP', '/tmp') + '/aic_build.log'
+lines = open(p, errors='ignore').read().splitlines()
+pick = [l for l in lines if any(k in l.lower() for k in ['::error::', 'error:', 'exception', 'failed', 'abort', 'assert', 'error cs', 'error lc'])]
+pick = pick[-25:] if pick else lines[-50:]
+msg = '%0A'.join(x[:300] for x in pick)[:7000]
+print('::error title=buildlog::' + msg)
+PY
+            exit $rc
+          fi
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aic-build-log
+          path: ${{ runner.temp }}/aic_build.log
+          if-no-files-found: ignore
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
